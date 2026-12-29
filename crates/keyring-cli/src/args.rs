@@ -35,7 +35,11 @@ pub struct Args {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Loads the remote vault using a password entered interactively.
-    Unlock,
+    Unlock {
+        /// Auto-lock after a duration (e.g. 90, 30s, 15m, 2h). Zero disables expiry.
+        #[arg(short = 't', long, value_name = "DURATION", default_value = "0", value_parser = parse_timeout)]
+        timeout: u32,
+    },
     /// Clears the current snapshot before prompting for a new unlock password.
     Refresh,
     /// Invalidates sessions and asks the service to clear its storage backends.
@@ -47,11 +51,32 @@ pub enum Command {
     },
 }
 
+fn parse_timeout(input: &str) -> Result<u32, &'static str> {
+    let (digits, scale) = match input.as_bytes().last() {
+        Some(b's') => (&input[..input.len() - 1], 1),
+        Some(b'm') => (&input[..input.len() - 1], 60),
+        Some(b'h') => (&input[..input.len() - 1], 3600),
+        _ => (input, 1),
+    };
+    digits
+        .parse::<u32>()
+        .ok()
+        .and_then(|value| value.checked_mul(scale))
+        .ok_or("expected whole seconds or a duration like 30s, 15m or 2h (max 4294967295 seconds)")
+}
+
 #[cfg(test)]
 mod tests {
     //! Argument placement for control commands.
 
     use super::*;
+
+    #[test]
+    fn unlock_timeout_accepts_minutes() -> anyhow::Result<()> {
+        let args = Args::try_parse_from(["keyring", "unlock", "-t", "15m"])?;
+        assert!(matches!(args.command, Some(Command::Unlock { timeout: 900 })));
+        Ok(())
+    }
 
     /// Accepts the global socket override on either side of a subcommand.
     #[test]

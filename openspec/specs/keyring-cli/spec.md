@@ -19,6 +19,10 @@ SHALL be rejected. Debug output and parsing diagnostics SHALL not reveal credent
 
 ### Requirement: Terminal control commands
 
+Unlock SHALL accept an optional `-t` / `--timeout` duration in whole seconds or with an
+`s`, `m`, or `h` suffix. Omitted or zero duration SHALL use the indefinite unlock extension.
+A positive duration SHALL use timed unlock without falling back to indefinite unlock.
+
 The default invocation SHALL serve; unlock, refresh, lock, and status SHALL use the same agent socket,
 resolving --path before SSH_AUTH_SOCK and falling back to the platform's default endpoint.
 Unlock SHALL read its password without echo from

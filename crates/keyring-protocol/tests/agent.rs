@@ -253,6 +253,29 @@ impl KeyStore for MockStore {
 }
 
 #[tokio::test]
+async fn timed_unlock_revokes_the_snapshot_and_clears_the_store() -> Result<()> {
+    let memory = Arc::new(MemoryStore::default());
+    let agent = agent(vec![key(1)], vec![memory.clone()])?;
+    let response = control(&agent, control::Request::TimedUnlock(1, password())).await?;
+    ensure!(matches!(response, control::Response::Success) && !memory.list()?.is_empty());
+    timeout(Duration::from_secs(5), async {
+        while !memory.list()?.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert!(matches!(
+        status(&agent).await?,
+        control::Response::Status {
+            state: State::Locked,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn provider_is_loaded_only_on_explicit_unlock() -> Result<()> {
     let provider = Arc::new(FixtureProvider {
         calls: AtomicUsize::new(0),

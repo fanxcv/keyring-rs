@@ -68,7 +68,9 @@ public metadata. Cleanup errors SHALL fail closed rather than publish uncertain 
 Only an explicit unlock SHALL authenticate, sync, decrypt, and import keys. The agent SHALL
 retain only public snapshot metadata and backend bindings after loading, with no Bitwarden
 session, access token, or account decryption keys. Snapshot metadata SHALL contain loaded_at
-without an expiry. Idle time, identity listing, signing, and status SHALL NOT initiate
+without an expiry. A timed unlock SHALL start its lifetime only on successful publication
+and SHALL revoke access and clear stores at expiry, even without client traffic. A timer
+SHALL NOT affect a later unlock. Idle time, identity listing, signing, and status SHALL NOT initiate
 remote requests or refresh the loaded keys. Lock SHALL cancel the current revocation
 token and replace it under the state lock before clearing stores. Connections and workers
 holding the cancelled token SHALL remain revoked after a subsequent unlock and SHALL
@@ -78,7 +80,7 @@ never publish an in-flight signature or import from before lock.
 
 - **WHEN** the remote vault changes while the agent remains unlocked
 - **THEN** SSH operations continue to use the loaded backend keys until another explicit
-  lock and unlock.
+  lock and unlock, or until the requested lifetime expires.
 
 #### Scenario: Sign races lock
 
@@ -87,7 +89,8 @@ never publish an in-flight signature or import from before lock.
 
 ### Requirement: Control extensions
 
-unlock@keyring SHALL accept raw password bytes; lock@keyring and status@keyring SHALL accept
+unlock@keyring SHALL accept raw password bytes. timed-unlock@keyring SHALL accept a positive
+big-endian uint32 lifetime in seconds followed by raw password bytes. lock@keyring and status@keyring SHALL accept
 empty payloads. Known operations SHALL return same-name JSON extension responses, including
 failures. Unknown extensions SHALL return extension failure. Query SHALL advertise only
 query and OpenSSH session binding. Public status SHALL exclude cipher IDs and private data.

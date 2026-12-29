@@ -32,7 +32,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{OwnedMutexGuard, mpsc},
     task::{JoinHandle, JoinSet},
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -67,6 +67,8 @@ struct State {
     keys: BTreeMap<KeyData, Binding>,
     /// Timestamp metadata for the last successfully published unlock snapshot.
     snapshot: Option<control::Snapshot>,
+    /// Checked on requests too, in case the expiry task has not been polled yet.
+    deadline: Option<Instant>,
 }
 
 /// Routes a public identity to the backend that accepted its private material.
@@ -117,6 +119,7 @@ impl Agent {
                 revoked: CancellationToken::new(),
                 keys: BTreeMap::new(),
                 snapshot: None,
+                deadline: None,
             }),
             operations: Arc::new(tokio::sync::Mutex::new(())),
             storage: Mutex::new(()),
@@ -159,9 +162,11 @@ impl Agent {
                 incoming = receiver.recv() => incoming,
             };
             let Some(incoming) = incoming else { break };
-            let unlock = matches!(&incoming, Request::Extension { name, .. } if name == control::UNLOCK);
-            let control_request = matches!(&incoming, Request::Extension { name, .. }
-                if matches!(name.as_str(), control::UNLOCK | control::LOCK | control::STATUS));
+            let unlock = matches!(&incoming, Request::Extension { name, .. }
+                if matches!(name.as_str(), control::UNLOCK | control::TIMED_UNLOCK));
+            let control_request = unlock
+                || matches!(&incoming, Request::Extension { name, .. }
+                if matches!(name.as_str(), control::LOCK | control::STATUS));
             // Unlock has a larger budget for its explicit remote load and cryptographic work.
             let budget = if unlock { 180 } else { 30 };
             timeout(Duration::from_secs(budget), async {
@@ -252,7 +257,7 @@ impl Agent {
     /// sessions and schedules rollback; rollback store errors are logged.
     /// Temporary secret buffers are dropped with their owners, but cancellation
     /// cannot immediately stop blocking work or erase copies held by dependencies.
-    async fn unlock(self: &Arc<Self>, password: SecretBox<[u8]>) -> control::Response {
+    async fn unlock(self: &Arc<Self>, password: SecretBox<[u8]>, seconds: u32) -> control::Response {
         let operation = match Arc::clone(&self.operations).try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => return control::Response::failure("busy", "another state transition is in progress"),
@@ -307,10 +312,31 @@ impl Agent {
             current.keys = bindings;
             current.stamp(Utc::now());
             current.state = control::State::Unlocked;
+            if seconds > 0 {
+                let deadline = Instant::now() + Duration::from_secs(seconds.into());
+                current.deadline = Some(deadline);
+                self.schedule_lock(deadline, revoked);
+            }
         }
         // Publish all keys together before disarming cleanup.
         drop(rollback.operation.take());
         control::Response::Success
+    }
+
+    fn schedule_lock(self: &Arc<Self>, deadline: Instant, revoked: CancellationToken) {
+        let agent = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = revoked.cancelled() => return,
+                _ = sleep_until(deadline) => {}
+            }
+            let Some(agent) = agent.upgrade() else { return };
+            let operation = Arc::clone(&agent.operations).lock_owned().await;
+            // A manual lock and a new unlock may have won the race with the timer.
+            if !revoked.is_cancelled() {
+                agent.finish_lock(operation).await;
+            }
+        });
     }
 
     /// Revoke sessions immediately, then await cleanup of every available store.
@@ -322,6 +348,10 @@ impl Agent {
             Ok(guard) => guard,
             Err(_) => return control::Response::failure("busy", "another state transition is in progress"),
         };
+        self.finish_lock(operation).await
+    }
+
+    async fn finish_lock(self: &Arc<Self>, operation: OwnedMutexGuard<()>) -> control::Response {
         // Revocation precedes potentially slow or failing backend cleanup.
         self.invalidate();
         match self.cleanup(operation).await {
@@ -339,6 +369,7 @@ impl Agent {
         current.state = control::State::Locked;
         current.keys.clear();
         current.snapshot = None;
+        current.deadline = None;
         current.revoked.cancel();
         current.revoked = CancellationToken::new();
     }
@@ -517,9 +548,10 @@ impl Agent {
         binds: &mut Vec<(Vec<u8>, bool)>,
     ) -> Result<Response> {
         let response = match name.as_str() {
-            control::UNLOCK | control::LOCK | control::STATUS => {
+            control::UNLOCK | control::TIMED_UNLOCK | control::LOCK | control::STATUS => {
                 let response = match control::Request::decode(&name, details) {
-                    Ok(control::Request::Unlock(password)) => self.unlock(password).await,
+                    Ok(control::Request::Unlock(password)) => self.unlock(password, 0).await,
+                    Ok(control::Request::TimedUnlock(seconds, password)) => self.unlock(password, seconds).await,
                     Ok(control::Request::Lock) => self.lock().await,
                     Ok(control::Request::Status) => self.status(),
                     Err(error) => control::Response::failure("usage", error.to_string()),
@@ -590,7 +622,10 @@ impl Agent {
 impl State {
     /// Require an unlocked snapshot and a connection that has not been revoked.
     fn check(&self, revoked: &CancellationToken) -> Result<()> {
-        if self.state != control::State::Unlocked || revoked.is_cancelled() {
+        if self.state != control::State::Unlocked
+            || revoked.is_cancelled()
+            || self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        {
             bail!("agent locked or session invalidated");
         }
         Ok(())
@@ -741,13 +776,13 @@ mod tests {
     async fn repeated_unlock_and_loading_transitions_report_conflicts() -> Result<()> {
         let agent = Fixture::agent(vec![Arc::new(MemoryStore::default())])?;
         Fixture::publish(&agent, vec![Fixture::record(1)?])?;
-        let result = agent.unlock(SecretBox::from(Vec::new().into_boxed_slice())).await;
+        let result = agent.unlock(SecretBox::from(Vec::new().into_boxed_slice()), 0).await;
         assert!(matches!(result, control::Response::Failure { code, .. } if code == "already-unlocked"));
         // Hold transition ownership directly to model an operation already in flight.
         let _guard = agent.operations.lock().await;
         assert!(matches!(agent.lock().await, control::Response::Failure { code, .. } if code == "busy"));
         assert!(matches!(
-            agent.unlock(SecretBox::from(Vec::new().into_boxed_slice())).await,
+            agent.unlock(SecretBox::from(Vec::new().into_boxed_slice()), 0).await,
             control::Response::Failure { code, .. } if code == "busy"
         ));
         Ok(())

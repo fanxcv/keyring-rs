@@ -25,11 +25,11 @@ async fn main() -> Result<()> {
     match Args::parse() {
         // Prompt locally for the password and ask the running agent to load the vault.
         Args {
-            command: Some(Command::Unlock),
+            command: Some(Command::Unlock { timeout }),
             path,
             ..
         } => {
-            control::run(&path, control::Action::Unlock).await?;
+            control::run(&path, control::Action::Unlock { seconds: timeout }).await?;
         }
         // Ask the running agent to invalidate sessions and clear its stored keys.
         Args {
@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
             ..
         } => {
             control::run(&path, control::Action::Lock).await?;
-            control::run(&path, control::Action::Unlock).await?;
+            control::run(&path, control::Action::Unlock { seconds: 0 }).await?;
         }
         // Query the running agent and render its status as JSON or tables.
         Args {

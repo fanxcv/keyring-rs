@@ -1,6 +1,6 @@
 //! Typed control messages carried by private SSH-agent extensions.
 //!
-//! Unlock requests carry raw password bytes; lock and status requests have empty
+//! Only timed unlock prefixes the raw password with a lifetime. Lock and status have empty
 //! payloads. Control responses use JSON with a `type` tag inside same-name extensions.
 //! Refresh is a client operation that sends lock and then unlock on a new connection.
 
@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 /// Load a fresh provider snapshot with the password supplied as the request bytes.
 pub const UNLOCK: &str = "unlock@keyring";
+/// A separate extension makes old agents reject timed unlocks rather than ignore the deadline.
+pub const TIMED_UNLOCK: &str = "timed-unlock@keyring";
 /// Revoke access and clear available stores; the request payload must be empty.
 pub const LOCK: &str = "lock@keyring";
 /// Read public state without remote access; the request payload must be empty.
@@ -21,6 +23,8 @@ pub const STATUS: &str = "status@keyring";
 pub enum Request {
     /// Load a fresh provider snapshot using owned, zeroizing password bytes.
     Unlock(SecretBox<[u8]>),
+    /// Positive lifetime in seconds, followed by the unmodified secret.
+    TimedUnlock(u32, SecretBox<[u8]>),
     /// Revoke sessions and clear the available stores.
     Lock,
     /// Read public state without contacting the provider.
@@ -106,6 +110,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Unlock(_) => UNLOCK,
+            Self::TimedUnlock(..) => TIMED_UNLOCK,
             Self::Lock => LOCK,
             Self::Status => STATUS,
         }
@@ -117,6 +122,17 @@ impl Request {
             UNLOCK => Ok(Self::Unlock(SecretBox::from(
                 std::mem::take(&mut *details).into_boxed_slice(),
             ))),
+            TIMED_UNLOCK => {
+                let Some((prefix, secret)) = details.split_first_chunk::<4>() else {
+                    anyhow::bail!("missing unlock lifetime");
+                };
+                let seconds = u32::from_be_bytes(*prefix);
+                anyhow::ensure!(seconds > 0, "unlock lifetime must be positive");
+                Ok(Self::TimedUnlock(
+                    seconds,
+                    SecretBox::from(secret.to_vec().into_boxed_slice()),
+                ))
+            }
             LOCK if details.is_empty() => Ok(Self::Lock),
             STATUS if details.is_empty() => Ok(Self::Status),
             LOCK | STATUS => anyhow::bail!("extension payload must be empty"),
@@ -131,6 +147,11 @@ impl From<Request> for codec::Request {
         let name = request.name().into();
         let details = match request {
             Request::Unlock(password) => password.expose_secret().to_vec().into(),
+            Request::TimedUnlock(seconds, secret) => {
+                let mut bytes = Zeroizing::new(seconds.to_be_bytes().to_vec());
+                bytes.extend_from_slice(secret.expose_secret());
+                bytes
+            }
             Request::Lock | Request::Status => Vec::new().into(),
         };
         Self::Extension { name, details }

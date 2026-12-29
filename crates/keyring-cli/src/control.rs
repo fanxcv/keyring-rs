@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 /// Operations represented by individual service control extensions.
 pub enum Action {
-    Unlock,
+    Unlock { seconds: u32 },
     Lock,
     Status { json: bool },
 }
@@ -56,11 +56,16 @@ pub async fn run(path: &str, action: Action) -> Result<()> {
     };
     let mut stream = Codec::new(stream);
     let request = match action {
-        Action::Unlock => {
+        Action::Unlock { seconds } => {
             // Terminal input can block, so keep it off the async worker threads.
-            tokio::task::spawn_blocking(|| {
-                rpassword::prompt_password("Password: ")
-                    .map(|password| control::Request::Unlock(password.into_bytes().into_boxed_slice().into()))
+            tokio::task::spawn_blocking(move || {
+                rpassword::prompt_password("Password: ").map(|password| {
+                    let secret = password.into_bytes().into_boxed_slice().into();
+                    match seconds {
+                        0 => control::Request::Unlock(secret),
+                        _ => control::Request::TimedUnlock(seconds, secret),
+                    }
+                })
             })
             .await?
             .context("failed to read password from terminal")?
@@ -70,7 +75,11 @@ pub async fn run(path: &str, action: Action) -> Result<()> {
     };
     let name = request.name();
     // Unlock includes remote authentication, KDF work, decryption, and backend import.
-    let budget = if name == control::UNLOCK { 180 } else { 10 };
+    let budget = if matches!(name, control::UNLOCK | control::TIMED_UNLOCK) {
+        180
+    } else {
+        10
+    };
     let bytes = timeout(Duration::from_secs(budget), async {
         let request = Request::from(request);
         stream.write(&request).await?;
@@ -97,7 +106,7 @@ pub async fn run(path: &str, action: Action) -> Result<()> {
             Ok(())
         }
         (_, control::Response::Failure { message, .. }) => bail!("{message}"),
-        (Action::Unlock | Action::Lock, control::Response::Success) => Ok(()),
+        (Action::Unlock { .. } | Action::Lock, control::Response::Success) => Ok(()),
         _ => bail!("unexpected agent control response"),
     }
 }
