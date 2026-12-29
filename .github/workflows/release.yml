@@ -2,6 +2,13 @@
 name: Release
 
 on:
+  # A fork can miss the original tag event while Actions is disabled.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build
+        required: true
+        type: string
   push:
     tags:
       - "v*"
@@ -11,11 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   # Let an in-flight tag release finish rather than canceling its publication.
   cancel-in-progress: false
 
 env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   CARGO_TERM_COLOR: always
   # Use one explicit compiler version for validation and every release target.
   RUST_TOOLCHAIN: 1.99.1
@@ -23,6 +31,7 @@ env:
 jobs:
   validate:
     name: Validate release
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -31,6 +40,7 @@ jobs:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -56,8 +66,8 @@ jobs:
           fi
 
           expected_tag="v$package_version"
-          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
-            echo "Tag $GITHUB_REF_NAME does not match package version $package_version" >&2
+          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
+            echo "Tag $RELEASE_TAG does not match package version $package_version" >&2
             exit 1
           fi
 
@@ -107,12 +117,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
-      ASSET_NAME: keyring-rs-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+      ASSET_NAME: keyring-rs-${{ inputs.tag || github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
     steps:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - name: Install Rust target
@@ -207,13 +218,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out the release commit for the Nix snapshot
+      - name: Check out the main branch for the Nix snapshot
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Require tagged source to match main
+        run: |
+          git fetch --depth=1 origin "refs/tags/$RELEASE_TAG"
+          git diff --exit-code FETCH_HEAD HEAD -- Cargo.toml Cargo.lock crates
 
       - name: Download release archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: keyring-rs-${{ github.ref_name }}-*
+          pattern: keyring-rs-${{ env.RELEASE_TAG }}-*
           path: dist
           merge-multiple: true
 
@@ -224,10 +242,10 @@ jobs:
 
           # Require exactly one archive for each supported OS and architecture.
           expected=(
-            "keyring-rs-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
-            "keyring-rs-$GITHUB_REF_NAME-linux-arm64.tar.gz"
-            "keyring-rs-$GITHUB_REF_NAME-darwin-x86_64.tar.gz"
-            "keyring-rs-$GITHUB_REF_NAME-darwin-arm64.tar.gz"
+            "keyring-rs-$RELEASE_TAG-linux-x86_64.tar.gz"
+            "keyring-rs-$RELEASE_TAG-linux-arm64.tar.gz"
+            "keyring-rs-$RELEASE_TAG-darwin-x86_64.tar.gz"
+            "keyring-rs-$RELEASE_TAG-darwin-arm64.tar.gz"
           )
 
           for asset in "${expected[@]}"; do
@@ -256,7 +274,7 @@ jobs:
           import json, os
           from pathlib import Path
 
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           base = f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}/releases/download/{tag}'
           platforms = {}
           for line in Path("dist/SHA256SUMS").read_text().splitlines():
@@ -278,11 +296,11 @@ jobs:
           set -euo pipefail
 
           release_args=(
-            "$GITHUB_REF_NAME"
+            "$RELEASE_TAG"
             ./dist/*.tar.gz
             ./dist/SHA256SUMS
             --verify-tag
-            --title "$GITHUB_REF_NAME"
+            --title "$RELEASE_TAG"
             --generate-notes
           )
 
@@ -299,6 +317,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- latest.json
-          git commit -m "release: 更新 $GITHUB_REF_NAME 四平台二进制清单"
+          git commit -m "release: 更新 $RELEASE_TAG 四平台二进制清单"
           # Only fast-forward: a concurrent push must never be overwritten.
           git push origin HEAD:refs/heads/main
