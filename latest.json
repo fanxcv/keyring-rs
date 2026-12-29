@@ -1,0 +1,21 @@
+{
+  "platforms": {
+    "aarch64-darwin": {
+      "sha256": "84278a2a2ba4d779b32c6b6d0b24380177cfc61977d5ad2dc1af26b03ae92ccb",
+      "url": "https://github.com/fanxcv/keyring-rs/releases/download/v0.2.0-alpha6.fan.1/keyring-rs-v0.2.0-alpha6.fan.1-darwin-arm64.tar.gz"
+    },
+    "aarch64-linux": {
+      "sha256": "1a3f8d39912e43fd2ce349266084b0d3af428d9cc56618a042b72d193d8371f8",
+      "url": "https://github.com/fanxcv/keyring-rs/releases/download/v0.2.0-alpha6.fan.1/keyring-rs-v0.2.0-alpha6.fan.1-linux-arm64.tar.gz"
+    },
+    "x86_64-darwin": {
+      "sha256": "d0f09b04dc232c8c05942a1c0e1a283bbac0bd5b246317cd1bc64f73f3f4b7ec",
+      "url": "https://github.com/fanxcv/keyring-rs/releases/download/v0.2.0-alpha6.fan.1/keyring-rs-v0.2.0-alpha6.fan.1-darwin-x86_64.tar.gz"
+    },
+    "x86_64-linux": {
+      "sha256": "2cb7e8b082b69fab65c30b1639189091ecfbb1dfb92cdddfcf4aec99559790a5",
+      "url": "https://github.com/fanxcv/keyring-rs/releases/download/v0.2.0-alpha6.fan.1/keyring-rs-v0.2.0-alpha6.fan.1-linux-x86_64.tar.gz"
+    }
+  },
+  "version": "0.2.0-alpha6.fan.1"
+}
