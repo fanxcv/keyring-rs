@@ -14,7 +14,7 @@ members = [
 rust-version = "1.99"
 edition = "2024"
 license = "MIT"
-version = "0.2.0-alpha6"
+version = "0.2.0-alpha6.fan.1"
 
 [profile.release]
 lto = "thin"

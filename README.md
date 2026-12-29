@@ -13,7 +13,15 @@ cargo install --path crates/keyring-cli --locked
 
 ## Nix
 
-Nix users can build with `nix build .` and run `./result/bin/keyring`.
+Run `nix build .` and then `./result/bin/keyring`. The default package installs the
+verified GitHub Release archive for Linux or macOS (x86_64 or aarch64), without Cargo.
+Use `github:fanxcv/keyring-rs/main` as the `keyring-rs` input and run
+`nix flake update keyring-rs` in the consuming flake to upgrade.
+
+To release, update the workspace version and Cargo.lock, then push the matching
+`v<version>` tag at the tip of `main`. GitHub Actions builds all four archives,
+publishes them with SHA256SUMS and commits `latest.json` back to `main`. Wait for
+that commit before updating consumers. No binary or mutable latest URL is committed.
 
 For development, run `nix develop` or use `direnv allow` to load the environment automatically.
 
@@ -53,6 +61,11 @@ On Windows, use `\\.\pipe\openssh-ssh-agent` for `--path` and set
 `SSH_AUTH_SOCK` to the same value.
 
 The service starts locked and never refreshes automatically.
+Use `keyring unlock -t 15m` to lock automatically 15 minutes after a successful unlock.
+A bare number is seconds; suffixes `s`, `m`, and `h` are accepted (e.g. `90`, `30s`, `2h`).
+Omitting `-t` or using `-t 0` keeps the agent unlocked indefinitely. Manual lock
+cancels the timer; refresh starts a new indefinite unlock. Upgrade the running agent
+before using timed unlock: an older agent will reject it.
 
 | Command | Description |
 | --- | --- |
