@@ -9,6 +9,10 @@ on:
         description: Existing release tag to build
         required: true
         type: string
+      cross_macos_arm64:
+        description: Build Apple Silicon on an Intel Mac when native runners are unavailable
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -114,7 +118,7 @@ jobs:
             os: darwin
             arch: arm64
             file-pattern: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.cross_macos_arm64 && matrix.target == 'aarch64-apple-darwin' && 'macos-26-intel' || matrix.runner }}
     timeout-minutes: 45
     env:
       ASSET_NAME: keyring-rs-${{ inputs.tag || github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
@@ -166,7 +170,12 @@ jobs:
 
           binary="target/$TARGET/release/keyring"
           test -x "$binary"
-          "$binary" --help >/dev/null
+          if [[ "$TARGET" == aarch64-apple-darwin && "$(uname -m)" == x86_64 ]]; then
+            # Intel Macs cannot run arm64 executables; verify the embedded signature instead.
+            codesign --verify --strict "$binary"
+          else
+            "$binary" --help >/dev/null
+          fi
 
           # Confirm the artifact's architecture instead of trusting its filename.
           description="$(file "$binary")"
